@@ -155,9 +155,19 @@ class Editor : Form {
         var col = new ToolStripButton("Farbe") { ForeColor = Color.Red }; col.Click += (s, e) => { using var d = new ColorDialog { Color = cv.Col }; if (d.ShowDialog() == DialogResult.OK) { cv.Col = d.Color; col.ForeColor = d.Color; } };
         var w = new ToolStripComboBox { Width = 45 }; w.Items.AddRange(new object[] { "2", "3", "5", "8", "12" }); w.Text = "3"; w.TextChanged += (s, e) => { if (float.TryParse(w.Text, out var v)) cv.W = v; };
         ts.Items.AddRange(new ToolStripItem[] { col, w, new ToolStripSeparator() });
-        ts.Items.Add("Rückgängig", null, (s, e) => cv.Undo()); ts.Items.Add("Kopieren", null, (s, e) => Copy()); ts.Items.Add("Speichern", null, (s, e) => Save());
+        ts.Items.Add("Rückgängig", null, (s, e) => cv.Undo()); ts.Items.Add("Kopieren", null, (s, e) => Copy()); ts.Items.Add("Speichern", null, (s, e) => Save()); ts.Items.Add("Drucken", null, (s, e) => Print());
         Controls.Add(host); Controls.Add(ts);
-        KeyDown += (s, e) => { if (e.Control && e.KeyCode == Keys.Z) cv.Undo(); else if (e.Control && e.KeyCode == Keys.C) Copy(); else if (e.Control && e.KeyCode == Keys.S) Save(); };
+        KeyDown += (s, e) => { if (e.Control && e.KeyCode == Keys.Z) cv.Undo(); else if (e.Control && e.KeyCode == Keys.C) Copy(); else if (e.Control && e.KeyCode == Keys.S) Save(); else if (e.Control && e.KeyCode == Keys.P) Print(); };
+    }
+    void Print() {
+        using var bmp = cv.Export();
+        var pd = new System.Drawing.Printing.PrintDocument(); pd.DefaultPageSettings.Landscape = bmp.Width > bmp.Height;
+        pd.PrintPage += (s, e) => {
+            var m = e.MarginBounds; float nat = 100f / bmp.HorizontalResolution;
+            float k = Math.Min(1f, Math.Min(m.Width / (bmp.Width * nat), m.Height / (bmp.Height * nat)));
+            e.Graphics.DrawImage(bmp, m.Left, m.Top, bmp.Width * nat * k, bmp.Height * nat * k); e.HasMorePages = false;
+        };
+        using var dlg = new PrintPreviewDialog { Document = pd, WindowState = FormWindowState.Maximized }; dlg.ShowDialog(this);
     }
     void Copy() { using var b = cv.Export(); Clipboard.SetImage(b); }
     void Save() {
