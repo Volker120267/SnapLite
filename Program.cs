@@ -8,6 +8,36 @@ static class Program {
     [STAThread] static void Main() { ApplicationConfiguration.Initialize(); Application.Run(new Tray()); }
 }
 
+static class App {
+    public static Settings S = Settings.Load();
+    public static Icon AppIcon { get { try { return Icon.ExtractAssociatedIcon(Environment.ProcessPath) ?? SystemIcons.Application; } catch { return SystemIcons.Application; } } }
+    public static void Store(Bitmap b) {
+        try { Clipboard.SetImage(b); } catch { }
+        if (S.AutoSave) { try { Directory.CreateDirectory(S.SaveDir); b.Save(Path.Combine(S.SaveDir, $"SnapLite_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png"), ImageFormat.Png); } catch { } }
+        new Editor(b).Show();
+    }
+    public static void ApplyAutostart() {
+        try {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true); if (k == null) return;
+            if (S.Autostart) k.SetValue("SnapLite", "\"" + Environment.ProcessPath + "\""); else k.DeleteValue("SnapLite", false);
+        } catch { }
+    }
+}
+
+class Settings {
+    public string SaveDir { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "SnapLite");
+    public bool AutoSave { get; set; } = true;
+    public bool Autostart { get; set; }
+    public Dictionary<string, string> Hotkeys { get; set; } = Defaults();
+    public static Dictionary<string, string> Defaults() => new() { ["region"] = "Ctrl+Shift+1", ["full"] = "Ctrl+Shift+2", ["window"] = "Ctrl+Shift+3", ["scroll"] = "Ctrl+Shift+4", ["record"] = "Ctrl+Shift+5", ["quick"] = "PrintScreen" };
+    static string P => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SnapLite", "settings.json");
+    public static Settings Load() {
+        Settings x; try { x = System.Text.Json.JsonSerializer.Deserialize<Settings>(File.ReadAllText(P)) ?? new(); } catch { x = new(); }
+        x.Hotkeys ??= new(); foreach (var kv in Defaults()) x.Hotkeys.TryAdd(kv.Key, kv.Value); return x;
+    }
+    public void Save() { try { Directory.CreateDirectory(Path.GetDirectoryName(P)); File.WriteAllText(P, System.Text.Json.JsonSerializer.Serialize(this, new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); } catch { } }
+}
+
 static class Cap {
     [DllImport("user32")] public static extern void mouse_event(uint f, int dx, int dy, int d, IntPtr e);
     [DllImport("user32")] public static extern short GetAsyncKeyState(int k);
@@ -20,29 +50,48 @@ static class Cap {
 // ---------- Tray + Hotkeys ----------
 class Hot : Form {
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
+    [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int id);
     public event Action<int> Pressed;
     public Hot() { _ = Handle; }
     protected override void SetVisibleCore(bool v) => base.SetVisibleCore(false);
-    public void Reg(int id, uint mod, Keys k) => RegisterHotKey(Handle, id, mod, (uint)k);
+    public bool Reg(int id, uint mod, Keys k) => RegisterHotKey(Handle, id, mod | 0x4000, (uint)k);
+    public void UnregAll() { for (int i = 1; i <= 6; i++) UnregisterHotKey(Handle, i); }
+    public static bool Parse(string s, out uint mod, out Keys key) {
+        mod = 0; key = Keys.None;
+        foreach (var raw in s.Split('+')) {
+            var p = raw.Trim();
+            switch (p) {
+                case "Ctrl": mod |= 2; break; case "Shift": mod |= 4; break; case "Alt": mod |= 1; break; case "Win": mod |= 8; break;
+                default: if (p.Length == 1 && char.IsDigit(p[0])) p = "D" + p; if (!Enum.TryParse<Keys>(p, out key)) return false; break;
+            }
+        }
+        return key != Keys.None;
+    }
     protected override void WndProc(ref Message m) { if (m.Msg == 0x312) Pressed?.Invoke(m.WParam.ToInt32()); base.WndProc(ref m); }
 }
 
 class Tray : ApplicationContext {
-    NotifyIcon ni = new() { Icon = SystemIcons.Application, Visible = true, Text = "SnapLite" };
+    public static readonly (string, string)[] Acts = { ("region", "Bereich"), ("full", "Vollbild"), ("window", "Fenster"), ("scroll", "Scrolling-Capture"), ("record", "Video / GIF"), ("quick", "Schnell-Bereich") };
+    NotifyIcon ni = new() { Icon = App.AppIcon, Visible = true, Text = "SnapLite" };
     Hot hot = new();
     public Tray() {
-        hot.Pressed += id => { if (id == 5) Scroll(); else if (id == 6) Record(); else Capture(id == 2 ? "full" : id == 3 ? "window" : "region", 0); };
-        hot.Reg(1, 6, Keys.D1); hot.Reg(2, 6, Keys.D2); hot.Reg(3, 6, Keys.D3); hot.Reg(5, 6, Keys.D4); hot.Reg(6, 6, Keys.D5); hot.Reg(4, 0, Keys.PrintScreen);
+        hot.Pressed += id => Run(Acts[id - 1].Item1); ApplyHotkeys();
         var m = new ContextMenuStrip();
-        m.Items.Add("Bereich (Strg+Shift+1 / Druck)", null, (s, e) => Capture("region", 0));
-        m.Items.Add("Vollbild (Strg+Shift+2)", null, (s, e) => Capture("full", 0));
-        m.Items.Add("Fenster (Strg+Shift+3)", null, (s, e) => Capture("window", 0));
-        m.Items.Add("Scrolling-Capture (Strg+Shift+4)", null, (s, e) => Scroll());
-        m.Items.Add("Video / GIF aufnehmen (Strg+Shift+5)", null, (s, e) => Record());
+        foreach (var (k, l) in Acts.Take(5)) { var key = k; m.Items.Add(l, null, (s, e) => Run(key)); }
         m.Items.Add("Bereich mit 5 s Verzögerung", null, (s, e) => Capture("region", 5));
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Verlauf…", null, (s, e) => new History().Show());
         m.Items.Add("Bild öffnen…", null, (s, e) => { using var d = new OpenFileDialog { Filter = "Bilder|*.png;*.jpg;*.bmp" }; if (d.ShowDialog() == DialogResult.OK) new Editor(new Bitmap(d.FileName)).Show(); });
+        m.Items.Add("Einstellungen…", null, (s, e) => { using var f = new SettingsForm(); if (f.ShowDialog() == DialogResult.OK) ApplyHotkeys(); });
         m.Items.Add("Beenden", null, (s, e) => { ni.Visible = false; Application.Exit(); });
-        ni.ContextMenuStrip = m; ni.DoubleClick += (s, e) => Capture("region", 0);
+        ni.ContextMenuStrip = m; ni.DoubleClick += (s, e) => Run("region");
+    }
+    void Run(string a) { switch (a) { case "full": Capture("full", 0); break; case "window": Capture("window", 0); break; case "scroll": Scroll(); break; case "record": Record(); break; default: Capture("region", 0); break; } }
+    void ApplyHotkeys() {
+        hot.UnregAll(); var bad = new List<string>();
+        for (int i = 0; i < Acts.Length; i++)
+            if (App.S.Hotkeys.TryGetValue(Acts[i].Item1, out var hk) && Hot.Parse(hk, out var mod, out var key) && !hot.Reg(i + 1, mod, key)) bad.Add(hk);
+        if (bad.Count > 0) ni.ShowBalloonTip(4000, "SnapLite", "Hotkey bereits belegt: " + string.Join(", ", bad), ToolTipIcon.Warning);
     }
     async void Capture(string mode, int delay) {
         await Task.Delay(delay * 1000 + 250);
@@ -50,7 +99,7 @@ class Tray : ApplicationContext {
         if (mode != "full") { using var o = new Overlay(shot, mode == "window"); if (o.ShowDialog() != DialogResult.OK) return; r = o.Result; }
         if (r.Width < 2 || r.Height < 2) return;
         var crop = shot.Clone(r, PixelFormat.Format32bppArgb);
-        Clipboard.SetImage(crop); new Editor(crop).Show();
+        App.Store(crop);
     }
     static Rectangle? Pick() {
         using var shot = Cap.Grab(); using var o = new Overlay(shot, false);
@@ -74,7 +123,7 @@ class Tray : ApplicationContext {
         prev.Dispose();
         var res = new Bitmap(r.Width, parts.Sum(p => p.Height));
         using (var g = Graphics.FromImage(res)) { int y = 0; foreach (var p in parts) { g.DrawImage(p, 0, y, p.Width, p.Height); y += p.Height; p.Dispose(); } }
-        Clipboard.SetImage(res); new Editor(res).Show();
+        App.Store(res);
     }
     async void Record() {
         await Task.Delay(250); var rr = Pick(); if (rr == null) return; var r = rr.Value;
@@ -104,25 +153,47 @@ static class Stitch {
 // ---------- Video / GIF ----------
 class Recorder : Form {
     [DllImport("user32")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint a);
-    Rectangle r; string dir = Path.Combine(Path.GetTempPath(), "SnapLite_" + Guid.NewGuid().ToString("N"));
+    Rectangle r; string dir = Path.Combine(Path.GetTempPath(), "SnapLite_" + Guid.NewGuid().ToString("N")), wav;
     List<long> ts = new(); System.Diagnostics.Stopwatch sw = new(); System.Windows.Forms.Timer tm = new() { Interval = 100 };
-    Label lb = new() { Dock = DockStyle.Top, Height = 30, TextAlign = ContentAlignment.MiddleCenter }; Button bt = new() { Text = "■ Stopp && speichern", Dock = DockStyle.Fill }; bool busy;
+    Label lb = new() { Dock = DockStyle.Top, Height = 28, TextAlign = ContentAlignment.MiddleCenter, Text = "Bereit" };
+    CheckBox cbCur = new() { Text = "Mauszeiger aufnehmen", Dock = DockStyle.Top, Checked = true, Height = 22 };
+    CheckBox cbAud = new() { Text = "Systemton aufnehmen (nur MP4)", Dock = DockStyle.Top, Height = 22 };
+    Button bt = new() { Text = "● Start", Dock = DockStyle.Fill };
+    bool busy, started; NAudio.Wave.WasapiLoopbackCapture acap; NAudio.Wave.WaveFileWriter aw; readonly object lk = new();
     public Recorder(Rectangle region) {
-        r = region; Directory.CreateDirectory(dir); Text = "SnapLite Aufnahme"; TopMost = true; FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        Size = new Size(260, 100); StartPosition = FormStartPosition.Manual; Location = new Point(r.X, r.Y > 120 ? r.Y - 110 : r.Bottom + 10);
-        Controls.Add(bt); Controls.Add(lb); lb.Text = "● 00:00";
+        r = region; Directory.CreateDirectory(dir); wav = Path.Combine(dir, "a.wav"); Text = "SnapLite Aufnahme"; Icon = App.AppIcon; TopMost = true; FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        Size = new Size(280, 170); StartPosition = FormStartPosition.Manual; Location = new Point(r.X, r.Y > 190 ? r.Y - 180 : r.Bottom + 10);
+        Controls.Add(bt); Controls.Add(cbAud); Controls.Add(cbCur); Controls.Add(lb);
         tm.Tick += (s, e) => {
-            using var b = Cap.GrabRect(r); b.Save(Path.Combine(dir, $"{ts.Count:D5}.jpg"), ImageFormat.Jpeg);
+            using var b = Cap.GrabRect(r);
+            if (cbCur.Checked) { using var g = Graphics.FromImage(b); var p = MousePosition; var cs = Cursors.Arrow.Size; Cursors.Arrow.Draw(g, new Rectangle(p.X - r.X, p.Y - r.Y, cs.Width, cs.Height)); }
+            b.Save(Path.Combine(dir, $"{ts.Count:D5}.jpg"), ImageFormat.Jpeg);
             ts.Add(sw.ElapsedMilliseconds); lb.Text = $"● {sw.Elapsed:mm\\:ss}  ({ts.Count} Bilder)";
         };
-        bt.Click += (s, e) => Stop(); sw.Start(); tm.Start();
+        bt.Click += (s, e) => { if (!started) Begin(); else Stop(); };
+    }
+    void Begin() {
+        started = true; cbCur.Enabled = cbAud.Enabled = false; bt.Text = "■ Stopp && speichern";
+        if (cbAud.Checked) {
+            try {
+                acap = new NAudio.Wave.WasapiLoopbackCapture(); aw = new NAudio.Wave.WaveFileWriter(wav, acap.WaveFormat);
+                acap.DataAvailable += (s, e) => { lock (lk) { aw?.Write(e.Buffer, 0, e.BytesRecorded); } };
+                acap.StartRecording();
+            } catch { acap = null; }
+        }
+        sw.Start(); tm.Start();
+    }
+    void StopAudio() {
+        try { acap?.StopRecording(); } catch { }
+        lock (lk) { aw?.Dispose(); aw = null; }
+        try { acap?.Dispose(); } catch { } acap = null;
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); SetWindowDisplayAffinity(Handle, 0x11); }
-    protected override void OnFormClosed(FormClosedEventArgs e) { tm.Stop(); try { Directory.Delete(dir, true); } catch { } base.OnFormClosed(e); }
+    protected override void OnFormClosed(FormClosedEventArgs e) { tm.Stop(); StopAudio(); try { Directory.Delete(dir, true); } catch { } base.OnFormClosed(e); }
     async void Stop() {
-        if (busy) return; busy = true; tm.Stop(); sw.Stop();
+        if (busy) return; busy = true; tm.Stop(); sw.Stop(); StopAudio();
         if (ts.Count < 2) { MessageBox.Show("Aufnahme zu kurz."); Close(); return; }
-        using var d = new SaveFileDialog { Filter = "GIF|*.gif|MP4 (ffmpeg.exe nötig)|*.mp4", FileName = $"SnapLite_{DateTime.Now:yyyyMMdd_HHmmss}" };
+        using var d = new SaveFileDialog { Filter = "GIF|*.gif|MP4|*.mp4", InitialDirectory = Directory.Exists(App.S.SaveDir) ? App.S.SaveDir : "", FileName = $"SnapLite_{DateTime.Now:yyyyMMdd_HHmmss}" };
         if (d.ShowDialog(this) == DialogResult.OK) {
             bt.Enabled = false; lb.Text = "Speichere…"; string path = d.FileName;
             string err = await Task.Run(() => Encode(path));
@@ -135,7 +206,9 @@ class Recorder : Form {
             if (path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) {
                 double fps = Math.Max(1, ts.Count * 1000.0 / ts[^1]);
                 string local = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe"); string ff = File.Exists(local) ? local : "ffmpeg";
-                var psi = new System.Diagnostics.ProcessStartInfo(ff, $"-y -framerate {fps.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} -i %05d.jpg -c:v libx264 -pix_fmt yuv420p \"{path}\"") { WorkingDirectory = dir, CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true };
+                bool audio = File.Exists(wav) && new FileInfo(wav).Length > 4000;
+                string args = $"-y -framerate {fps.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} -i %05d.jpg" + (audio ? " -i a.wav -af apad -c:a aac -shortest" : "") + $" -c:v libx264 -pix_fmt yuv420p \"{path}\"";
+                var psi = new System.Diagnostics.ProcessStartInfo(ff, args) { WorkingDirectory = dir, CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true };
                 using var p = System.Diagnostics.Process.Start(psi); p.StandardError.ReadToEnd(); p.WaitForExit();
                 return p.ExitCode == 0 ? null : "ffmpeg meldete einen Fehler.";
             }
@@ -200,14 +273,14 @@ class Shape {
     public Shape Copy() { var s = (Shape)MemberwiseClone(); s.Pts = new List<Point>(Pts); return s; }
     public Rectangle R => Rectangle.FromLTRB(Math.Min(A.X, B.X), Math.Min(A.Y, B.Y), Math.Max(A.X, B.X), Math.Max(A.Y, B.Y));
     public Rectangle Bounds => R;
-    public bool HasEnds => Kind is "Line" or "Arrow" or "Rect" or "Ellipse" or "Blur";
+    public bool HasEnds => Kind is "Line" or "Arrow" or "Rect" or "Ellipse" or "Blur" or "Bubble" or "Zoom" or "Spot";
     public void Move(int dx, int dy) {
         A = new Point(A.X + dx, A.Y + dy); B = new Point(B.X + dx, B.Y + dy);
         for (int i = 0; i < Pts.Count; i++) Pts[i] = new Point(Pts[i].X + dx, Pts[i].Y + dy);
     }
     public Rectangle Box() {
         if (Kind is "Pen" or "Highlight" && Pts.Count > 0) return Rectangle.FromLTRB(Pts.Min(p => p.X), Pts.Min(p => p.Y), Pts.Max(p => p.X), Pts.Max(p => p.Y));
-        return Kind is "Text" or "Step" ? Hb : R;
+        return Kind is "Text" or "Step" or "Icon" ? Hb : R;
     }
     static double Dist(Point p, Point a, Point b) {
         double dx = b.X - a.X, dy = b.Y - a.Y, l = dx * dx + dy * dy; double t = l == 0 ? 0 : Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / l, 0, 1);
@@ -219,7 +292,7 @@ class Shape {
             case "Pen": case "Highlight": for (int i = 1; i < Pts.Count; i++) if (Dist(p, Pts[i - 1], Pts[i]) <= t + (Kind == "Highlight" ? W * 2 : 0)) return true; return false;
             case "Line": case "Arrow": return Dist(p, A, B) <= t;
             case "Rect": case "Ellipse": { var o = R; o.Inflate((int)t, (int)t); var i = R; i.Inflate(-(int)t, -(int)t); return o.Contains(p) && !(i.Width > 0 && i.Height > 0 && i.Contains(p)); }
-            case "Blur": return R.Contains(p);
+            case "Blur": case "Bubble": case "Zoom": case "Spot": return R.Contains(p);
             default: { var h = Hb; h.Inflate(4, 4); return h.Contains(p); }
         }
     }
@@ -237,6 +310,23 @@ class Shape {
             case "Blur": { var r = Rectangle.Intersect(R, new Rectangle(0, 0, img.Width, img.Height)); if (r.Width < 2 || r.Height < 2) break;
                 using var small = new Bitmap(Math.Max(1, r.Width / 12), Math.Max(1, r.Height / 12)); using (var sg = Graphics.FromImage(small)) { sg.InterpolationMode = InterpolationMode.HighQualityBilinear; sg.DrawImage(img, new Rectangle(0, 0, small.Width, small.Height), r, GraphicsUnit.Pixel); }
                 var old = g.InterpolationMode; g.InterpolationMode = InterpolationMode.NearestNeighbor; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(small, r); g.InterpolationMode = old; } break;
+            case "Icon": { using var f = new Font("Segoe UI Symbol", 20 + W * 4, FontStyle.Bold); using var br = new SolidBrush(C); g.DrawString(Text, f, br, A); var sz = g.MeasureString(Text, f); Hb = new Rectangle(A.X, A.Y, (int)sz.Width, (int)sz.Height); } break;
+            case "Bubble": {
+                var r = R; int rad = 14; using var gp = new GraphicsPath();
+                gp.AddArc(r.X, r.Y, rad, rad, 180, 90); gp.AddArc(r.Right - rad, r.Y, rad, rad, 270, 90); gp.AddArc(r.Right - rad, r.Bottom - rad, rad, rad, 0, 90); gp.AddArc(r.X, r.Bottom - rad, rad, rad, 90, 90); gp.CloseFigure();
+                using var tail = new GraphicsPath(); tail.AddPolygon(new[] { new Point(r.X + 22, r.Bottom - 2), new Point(r.X + 48, r.Bottom - 2), new Point(r.X + 12, r.Bottom + 22) });
+                using var fill = new SolidBrush(Color.White); using var p = new Pen(C, W) { LineJoin = LineJoin.Round }; using var wp = new Pen(Color.White, W + 2);
+                g.FillPath(fill, tail); g.FillPath(fill, gp); g.DrawPath(p, gp); g.DrawLine(wp, r.X + 24, r.Bottom, r.X + 46, r.Bottom);
+                g.DrawLine(p, r.X + 22, r.Bottom, r.X + 12, r.Bottom + 22); g.DrawLine(p, r.X + 48, r.Bottom, r.X + 12, r.Bottom + 22);
+                using var f = new Font("Segoe UI", 11); g.DrawString(Text ?? "", f, Brushes.Black, new RectangleF(r.X + 6, r.Y + 4, r.Width - 12, r.Height - 8), new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            } break;
+            case "Zoom": {
+                var r = R; int d = Math.Max(Math.Max(r.Width, r.Height), 40); int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+                var cr = new Rectangle(cx - d / 2, cy - d / 2, d, d); var src = new Rectangle(cx - d / 4, cy - d / 4, d / 2, d / 2);
+                var st = g.Save(); using (var gp = new GraphicsPath()) { gp.AddEllipse(cr); g.SetClip(gp); g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(img, cr, src, GraphicsUnit.Pixel); } g.Restore(st);
+                using var p = new Pen(C, W); g.DrawEllipse(p, cr);
+            } break;
+            case "Spot": { using var rg = new Region(new Rectangle(0, 0, img.Width, img.Height)); rg.Exclude(R); using var br = new SolidBrush(Color.FromArgb(150, 0, 0, 0)); g.FillRegion(br, rg); } break;
             case "Crop": { using var p = new Pen(Color.White, 1) { DashStyle = DashStyle.Dash }; g.DrawRectangle(p, R); } break;
         }
     }
@@ -245,7 +335,7 @@ class Shape {
 class Snap { public Bitmap Img; public List<Shape> Shapes; public int Step; }
 
 class Canvas : Control {
-    public Bitmap Img; public List<Shape> Shapes = new(); public Color Col = Color.Red; public float W = 3;
+    public Bitmap Img; public List<Shape> Shapes = new(); public Color Col = Color.Red; public float W = 3; public string StampText = "✔";
     string tool = "Arrow"; Shape cur, sel; int step = 1, handle; Stack<Snap> undo = new(); Point last; bool dragging, pushed;
     public string Tool { get => tool; set { tool = value; if (value != "Select") sel = null; Cursor = value == "Select" ? Cursors.Default : Cursors.Cross; Invalidate(); } }
     public Canvas(Bitmap b) { Img = b; DoubleBuffered = true; Size = b.Size; Cursor = Cursors.Cross; }
@@ -289,6 +379,7 @@ class Canvas : Control {
         var n = new Shape { Kind = tool, A = e.Location, B = e.Location, C = Col, W = W };
         if (tool == "Text") { var t = Ask(""); if (string.IsNullOrEmpty(t)) return; Push(); n.Text = t; Shapes.Add(n); Invalidate(); return; }
         if (tool == "Step") { Push(); n.N = step++; Shapes.Add(n); Invalidate(); return; }
+        if (tool == "Icon") { Push(); n.Text = StampText; Shapes.Add(n); Invalidate(); return; }
         n.Pts.Add(e.Location); cur = n;
     }
     protected override void OnMouseMove(MouseEventArgs e) {
@@ -306,11 +397,14 @@ class Canvas : Control {
         if (tool == "Select") { dragging = false; return; }
         if (cur == null) return; var s = cur; cur = null;
         if (s.Kind == "Crop") { var r = Rectangle.Intersect(s.Bounds, new Rectangle(0, 0, Img.Width, Img.Height)); if (r.Width > 4 && r.Height > 4) { Push(); var full = Export(); Shapes.Clear(); step = 1; Img = full.Clone(r, PixelFormat.Format32bppArgb); Size = Img.Size; } }
-        else { Push(); Shapes.Add(s); }
+        else {
+            if (s.Kind == "Bubble") { if (s.R.Width < 30 || s.R.Height < 20) s.B = new Point(s.A.X + 180, s.A.Y + 60); var t = Ask(""); if (string.IsNullOrEmpty(t)) { Invalidate(); return; } s.Text = t; }
+            Push(); Shapes.Add(s);
+        }
         Invalidate();
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-        if (tool == "Select" && sel != null && sel.Kind == "Text") { var t = Ask(sel.Text); if (!string.IsNullOrEmpty(t)) { Push(); sel.Text = t; Invalidate(); } }
+        if (tool == "Select" && sel != null && (sel.Kind is "Text" or "Bubble")) { var t = Ask(sel.Text); if (!string.IsNullOrEmpty(t)) { Push(); sel.Text = t; Invalidate(); } }
     }
     static string Ask(string def) {
         using var f = new Form { Text = "Text", Size = new Size(320, 120), StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
@@ -323,13 +417,18 @@ class Canvas : Control {
 class Editor : Form {
     Canvas cv;
     public Editor(Bitmap bmp) {
-        Text = "SnapLite Editor"; Size = new Size(1150, 750); KeyPreview = true; cv = new Canvas(bmp);
+        Text = "SnapLite Editor"; Icon = App.AppIcon; Size = new Size(1150, 750); KeyPreview = true; cv = new Canvas(bmp);
         var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.FromArgb(45, 45, 45) }; host.Controls.Add(cv);
         var ts = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden }; var tools = new List<ToolStripButton>();
         foreach (var (k, label) in new[] { ("Select", "Auswahl"), ("Pen", "Stift"), ("Highlight", "Marker"), ("Line", "Linie"), ("Arrow", "Pfeil"), ("Rect", "Rechteck"), ("Ellipse", "Ellipse"), ("Text", "Text"), ("Step", "Nummer"), ("Blur", "Verpixeln"), ("Crop", "Zuschneiden") }) {
             var b = new ToolStripButton(label); tools.Add(b); b.Click += (s, e) => { cv.Tool = k; tools.ForEach(x => x.Checked = x == b); }; ts.Items.Add(b);
             if (k == "Arrow") b.Checked = true;
         }
+        var more = new ToolStripDropDownButton("Mehr");
+        void T(string k, string label, string stamp = null) => more.DropDownItems.Add(label, null, (s, e) => { if (stamp != null) cv.StampText = stamp; cv.Tool = k; tools.ForEach(x => x.Checked = false); });
+        T("Bubble", "Sprechblase"); T("Zoom", "Lupe"); T("Spot", "Spotlight (Rest abdunkeln)");
+        foreach (var st in new[] { "✔", "✘", "❗", "❓", "★", "➜" }) T("Icon", "Stempel " + st, st);
+        ts.Items.Add(more);
         ts.Items.Add(new ToolStripSeparator());
         var col = new ToolStripButton("Farbe") { ForeColor = Color.Red }; col.Click += (s, e) => { using var d = new ColorDialog { Color = cv.Col }; if (d.ShowDialog() == DialogResult.OK) { cv.Col = d.Color; col.ForeColor = d.Color; cv.Restyle(); } };
         var w = new ToolStripComboBox { Width = 45 }; w.Items.AddRange(new object[] { "2", "3", "5", "8", "12" }); w.Text = "3"; w.TextChanged += (s, e) => { if (float.TryParse(w.Text, out var v)) { cv.W = v; cv.Restyle(); } };
@@ -370,8 +469,89 @@ class Editor : Form {
     }
     void Copy() { using var b = cv.Export(); Clipboard.SetImage(b); }
     void Save() {
-        using var d = new SaveFileDialog { Filter = "PNG|*.png|JPEG|*.jpg|BMP|*.bmp", FileName = $"SnapLite_{DateTime.Now:yyyyMMdd_HHmmss}" };
+        using var d = new SaveFileDialog { Filter = "PNG|*.png|JPEG|*.jpg|BMP|*.bmp", InitialDirectory = Directory.Exists(App.S.SaveDir) ? App.S.SaveDir : "", FileName = $"SnapLite_{DateTime.Now:yyyyMMdd_HHmmss}" };
         if (d.ShowDialog() != DialogResult.OK) return; using var b = cv.Export();
         var f = Path.GetExtension(d.FileName).ToLower() switch { ".jpg" => ImageFormat.Jpeg, ".bmp" => ImageFormat.Bmp, _ => ImageFormat.Png }; b.Save(d.FileName, f);
+    }
+}
+
+
+// ---------- Verlauf ----------
+class History : Form {
+    ListView lv = new() { Dock = DockStyle.Fill, View = View.LargeIcon, MultiSelect = true };
+    ImageList il = new() { ImageSize = new Size(160, 100), ColorDepth = ColorDepth.Depth32Bit };
+    TextBox q = new() { Dock = DockStyle.Top, PlaceholderText = "Suchen (Name oder Datum, z. B. 20261207)…" };
+    int ver; static readonly string[] Ext = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".mp4" };
+    public History() {
+        Text = "SnapLite Verlauf"; Icon = App.AppIcon; Size = new Size(960, 680); lv.LargeImageList = il;
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38 };
+        var open = new Button { Text = "Ordner öffnen", Width = 120 }; var del = new Button { Text = "Löschen", Width = 100 };
+        open.Click += (s, e) => { Directory.CreateDirectory(App.S.SaveDir); System.Diagnostics.Process.Start("explorer.exe", App.S.SaveDir); };
+        del.Click += (s, e) => Del(); bar.Controls.AddRange(new Control[] { open, del });
+        Controls.Add(lv); Controls.Add(bar); Controls.Add(q);
+        q.TextChanged += (s, e) => Load(); lv.DoubleClick += (s, e) => OpenSel(); lv.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) Del(); };
+        Load();
+    }
+    async void Load() {
+        int my = ++ver; string term = q.Text.Trim().ToLower(), dir = App.S.SaveDir;
+        var list = await Task.Run(() => !Directory.Exists(dir) ? new List<string>() : Directory.GetFiles(dir).Where(f => Ext.Contains(Path.GetExtension(f).ToLower()) && Path.GetFileName(f).ToLower().Contains(term)).OrderByDescending(f => File.GetCreationTime(f)).Take(300).ToList());
+        var thumbs = await Task.Run(() => list.Select(Thumb).ToList());
+        if (my != ver || IsDisposed) return;
+        lv.BeginUpdate(); lv.Items.Clear(); il.Images.Clear();
+        for (int i = 0; i < list.Count; i++) { il.Images.Add(thumbs[i]); lv.Items.Add(new ListViewItem(Path.GetFileName(list[i]), i) { Tag = list[i] }); thumbs[i].Dispose(); }
+        lv.EndUpdate();
+    }
+    static Bitmap Thumb(string f) {
+        var t = new Bitmap(160, 100); using var g = Graphics.FromImage(t); g.Clear(Color.FromArgb(60, 60, 60));
+        try {
+            if (f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) { g.DrawString("▶ MP4", SystemFonts.DefaultFont, Brushes.White, 55, 42); return t; }
+            using var img = Image.FromFile(f); float k = Math.Min(160f / img.Width, 100f / img.Height); int w = (int)(img.Width * k), h = (int)(img.Height * k);
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(img, (160 - w) / 2, (100 - h) / 2, w, h);
+        } catch { }
+        return t;
+    }
+    void OpenSel() {
+        if (lv.SelectedItems.Count == 0) return; var f = (string)lv.SelectedItems[0].Tag;
+        if (f.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f) { UseShellExecute = true }); return; }
+        using var img = Image.FromFile(f); new Editor(new Bitmap(img)).Show();
+    }
+    void Del() {
+        if (lv.SelectedItems.Count == 0 || MessageBox.Show($"{lv.SelectedItems.Count} Datei(en) endgültig löschen?", "Löschen", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+        foreach (ListViewItem it in lv.SelectedItems) try { File.Delete((string)it.Tag); } catch { }
+        Load();
+    }
+}
+
+// ---------- Einstellungen ----------
+class SettingsForm : Form {
+    public SettingsForm() {
+        Text = "SnapLite Einstellungen"; Icon = App.AppIcon; Size = new Size(470, 430); FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterScreen; MaximizeBox = false; MinimizeBox = false;
+        var st = App.S; int y = 15; var boxes = new Dictionary<string, TextBox>();
+        Controls.Add(new Label { Text = "Tastenkürzel (Feld anklicken, dann Kombination drücken):", Left = 15, Top = y, Width = 420 }); y += 28;
+        foreach (var (k, l) in Tray.Acts) {
+            Controls.Add(new Label { Text = l, Left = 15, Top = y + 3, Width = 150 });
+            var tb = new TextBox { Left = 170, Top = y, Width = 260, ReadOnly = true, Text = st.Hotkeys[k] };
+            tb.KeyDown += (s, e) => {
+                var kc = e.KeyCode; e.SuppressKeyPress = true; e.Handled = true;
+                if (kc is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin) return;
+                var parts = new List<string>(); if (e.Control) parts.Add("Ctrl"); if (e.Shift) parts.Add("Shift"); if (e.Alt) parts.Add("Alt");
+                var ks = kc.ToString(); if (ks.Length == 2 && ks[0] == 'D' && char.IsDigit(ks[1])) ks = ks.Substring(1); parts.Add(ks); tb.Text = string.Join("+", parts);
+            };
+            boxes[k] = tb; Controls.Add(tb); y += 30;
+        }
+        y += 8; Controls.Add(new Label { Text = "Speicherordner / Verlauf", Left = 15, Top = y + 3, Width = 150 });
+        var dir = new TextBox { Left = 170, Top = y, Width = 220, Text = st.SaveDir }; var br = new Button { Text = "…", Left = 395, Top = y - 1, Width = 35 };
+        br.Click += (s, e) => { using var d = new FolderBrowserDialog { SelectedPath = dir.Text }; if (d.ShowDialog() == DialogResult.OK) dir.Text = d.SelectedPath; };
+        Controls.Add(dir); Controls.Add(br); y += 34;
+        var auto = new CheckBox { Text = "Aufnahmen automatisch im Ordner speichern", Left = 15, Top = y, Width = 420, Checked = st.AutoSave }; y += 26;
+        var boot = new CheckBox { Text = "Mit Windows starten", Left = 15, Top = y, Width = 420, Checked = st.Autostart }; y += 36;
+        var def = new Button { Text = "Standard-Hotkeys", Left = 15, Top = y, Width = 130 };
+        def.Click += (s, e) => { foreach (var kv in Settings.Defaults()) boxes[kv.Key].Text = kv.Value; };
+        var ok = new Button { Text = "Speichern", Left = 270, Top = y, Width = 90 }; var cancel = new Button { Text = "Abbrechen", Left = 365, Top = y, Width = 80, DialogResult = DialogResult.Cancel };
+        ok.Click += (s, e) => {
+            foreach (var kv in boxes) st.Hotkeys[kv.Key] = kv.Value.Text;
+            st.SaveDir = dir.Text; st.AutoSave = auto.Checked; st.Autostart = boot.Checked; st.Save(); App.ApplyAutostart(); DialogResult = DialogResult.OK;
+        };
+        Controls.AddRange(new Control[] { auto, boot, def, ok, cancel }); AcceptButton = ok; CancelButton = cancel;
     }
 }
