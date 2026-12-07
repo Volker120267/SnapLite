@@ -525,7 +525,7 @@ class History : Form {
 // ---------- Einstellungen ----------
 class SettingsForm : Form {
     public SettingsForm() {
-        Text = "SnapLite Einstellungen"; Icon = App.AppIcon; Size = new Size(470, 430); FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterScreen; MaximizeBox = false; MinimizeBox = false;
+        Text = "SnapLite Einstellungen"; Icon = App.AppIcon; AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(470, 420); AutoScroll = true; FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterScreen; MaximizeBox = false; MinimizeBox = false;
         var st = App.S; int y = 15; var boxes = new Dictionary<string, TextBox>();
         Controls.Add(new Label { Text = "Tastenkürzel (Feld anklicken, dann Kombination drücken):", Left = 15, Top = y, Width = 420 }); y += 28;
         foreach (var (k, l) in Tray.Acts) {
