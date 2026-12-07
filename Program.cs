@@ -525,33 +525,41 @@ class History : Form {
 // ---------- Einstellungen ----------
 class SettingsForm : Form {
     public SettingsForm() {
-        Text = "SnapLite Einstellungen"; Icon = App.AppIcon; AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(470, 420); AutoScroll = true; FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterScreen; MaximizeBox = false; MinimizeBox = false;
-        var st = App.S; int y = 15; var boxes = new Dictionary<string, TextBox>();
-        Controls.Add(new Label { Text = "Tastenkürzel (Feld anklicken, dann Kombination drücken):", Left = 15, Top = y, Width = 420 }); y += 28;
+        Text = "SnapLite Einstellungen"; Icon = App.AppIcon; FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterScreen; MaximizeBox = false; MinimizeBox = false;
+        AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Padding = new Padding(14);
+        var st = App.S; var boxes = new Dictionary<string, TextBox>(); int fh = Font.Height;
+        var t = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 3, Dock = DockStyle.Fill };
+        int row = 0;
+        void Add(Control c, int col, int r, int span = 1) { c.Margin = new Padding(4); t.Controls.Add(c, col, r); if (span > 1) t.SetColumnSpan(c, span); }
+        Add(new Label { Text = "Tastenkürzel (Feld anklicken, dann Kombination drücken):", AutoSize = true }, 0, row++, 3);
         foreach (var (k, l) in Tray.Acts) {
-            Controls.Add(new Label { Text = l, Left = 15, Top = y + 3, Width = 150 });
-            var tb = new TextBox { Left = 170, Top = y, Width = 260, ReadOnly = true, Text = st.Hotkeys[k] };
+            Add(new Label { Text = l, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            var tb = new TextBox { ReadOnly = true, Text = st.Hotkeys[k], Width = fh * 14, Anchor = AnchorStyles.Left | AnchorStyles.Right };
             tb.KeyDown += (s, e) => {
                 var kc = e.KeyCode; e.SuppressKeyPress = true; e.Handled = true;
                 if (kc is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin) return;
                 var parts = new List<string>(); if (e.Control) parts.Add("Ctrl"); if (e.Shift) parts.Add("Shift"); if (e.Alt) parts.Add("Alt");
                 var ks = kc.ToString(); if (ks.Length == 2 && ks[0] == 'D' && char.IsDigit(ks[1])) ks = ks.Substring(1); parts.Add(ks); tb.Text = string.Join("+", parts);
             };
-            boxes[k] = tb; Controls.Add(tb); y += 30;
+            boxes[k] = tb; Add(tb, 1, row, 2); row++;
         }
-        y += 8; Controls.Add(new Label { Text = "Speicherordner / Verlauf", Left = 15, Top = y + 3, Width = 150 });
-        var dir = new TextBox { Left = 170, Top = y, Width = 220, Text = st.SaveDir }; var br = new Button { Text = "…", Left = 395, Top = y - 1, Width = 35 };
+        Add(new Label { Text = "Speicherordner / Verlauf", AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+        var dir = new TextBox { Text = st.SaveDir, Width = fh * 12, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+        var br = new Button { Text = "…", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         br.Click += (s, e) => { using var d = new FolderBrowserDialog { SelectedPath = dir.Text }; if (d.ShowDialog() == DialogResult.OK) dir.Text = d.SelectedPath; };
-        Controls.Add(dir); Controls.Add(br); y += 34;
-        var auto = new CheckBox { Text = "Aufnahmen automatisch im Ordner speichern", Left = 15, Top = y, Width = 420, Checked = st.AutoSave }; y += 26;
-        var boot = new CheckBox { Text = "Mit Windows starten", Left = 15, Top = y, Width = 420, Checked = st.Autostart }; y += 36;
-        var def = new Button { Text = "Standard-Hotkeys", Left = 15, Top = y, Width = 130 };
+        Add(dir, 1, row); Add(br, 2, row); row++;
+        var auto = new CheckBox { Text = "Aufnahmen automatisch im Ordner speichern", AutoSize = true, Checked = st.AutoSave }; Add(auto, 0, row++, 3);
+        var boot = new CheckBox { Text = "Mit Windows starten", AutoSize = true, Checked = st.Autostart }; Add(boot, 0, row++, 3);
+        var def = new Button { Text = "Standard-Hotkeys", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         def.Click += (s, e) => { foreach (var kv in Settings.Defaults()) boxes[kv.Key].Text = kv.Value; };
-        var ok = new Button { Text = "Speichern", Left = 270, Top = y, Width = 90 }; var cancel = new Button { Text = "Abbrechen", Left = 365, Top = y, Width = 80, DialogResult = DialogResult.Cancel };
+        var ok = new Button { Text = "Speichern", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+        var cancel = new Button { Text = "Abbrechen", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, DialogResult = DialogResult.Cancel };
         ok.Click += (s, e) => {
             foreach (var kv in boxes) st.Hotkeys[kv.Key] = kv.Value.Text;
             st.SaveDir = dir.Text; st.AutoSave = auto.Checked; st.Autostart = boot.Checked; st.Save(); App.ApplyAutostart(); DialogResult = DialogResult.OK;
         };
-        Controls.AddRange(new Control[] { auto, boot, def, ok, cancel }); AcceptButton = ok; CancelButton = cancel;
+        var bar = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Anchor = AnchorStyles.Right };
+        bar.Controls.AddRange(new Control[] { def, ok, cancel }); Add(bar, 0, row, 3);
+        Controls.Add(t); AcceptButton = ok; CancelButton = cancel;
     }
 }
