@@ -5,10 +5,94 @@ using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 
 static class Program {
-    [STAThread] static void Main() { ApplicationConfiguration.Initialize(); Application.Run(new Tray()); }
+    [STAThread] static void Main() { ApplicationConfiguration.Initialize(); ToolStripManager.Renderer = new DarkRenderer(); Application.Run(new Tray()); }
+}
+
+static class Theme {
+    public static readonly Color Bg = Color.FromArgb(30, 30, 34), Panel = Color.FromArgb(44, 44, 50), Hi = Color.FromArgb(64, 64, 74), Acc = Color.FromArgb(0, 120, 212), Fg = Color.FromArgb(236, 236, 240);
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
+    public static void Apply(Form f) {
+        f.BackColor = Bg; f.ForeColor = Fg; Walk(f);
+        void Dark() { int v = 1; DwmSetWindowAttribute(f.Handle, 20, ref v, 4); }
+        if (f.IsHandleCreated) Dark(); f.HandleCreated += (s, e) => Dark();
+    }
+    static void Walk(Control c) {
+        switch (c) {
+            case Button b: b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.UseVisualStyleBackColor = false; b.BackColor = Hi; b.ForeColor = Fg; b.FlatAppearance.MouseOverBackColor = Acc; b.Cursor = Cursors.Hand; b.Padding = new Padding(6, 2, 6, 2); break;
+            case TextBox t: t.BackColor = Panel; t.ForeColor = Fg; t.BorderStyle = BorderStyle.FixedSingle; break;
+            case ListView l: l.BackColor = Panel; l.ForeColor = Fg; l.BorderStyle = BorderStyle.None; break;
+            case ToolStrip ts: ts.BackColor = Bg; ts.ForeColor = Fg; break;
+        }
+        foreach (Control ch in c.Controls) Walk(ch);
+    }
+}
+
+class DarkColors : ProfessionalColorTable {
+    static Color B => Theme.Bg; static Color H => Theme.Hi; static Color A => Theme.Acc;
+    public override Color ToolStripGradientBegin => B; public override Color ToolStripGradientMiddle => B; public override Color ToolStripGradientEnd => B;
+    public override Color ToolStripDropDownBackground => B; public override Color ToolStripBorder => B;
+    public override Color ImageMarginGradientBegin => B; public override Color ImageMarginGradientMiddle => B; public override Color ImageMarginGradientEnd => B;
+    public override Color MenuBorder => H; public override Color MenuItemBorder => H; public override Color MenuItemSelected => H;
+    public override Color MenuItemSelectedGradientBegin => H; public override Color MenuItemSelectedGradientEnd => H;
+    public override Color MenuItemPressedGradientBegin => H; public override Color MenuItemPressedGradientMiddle => H; public override Color MenuItemPressedGradientEnd => H;
+    public override Color ButtonSelectedGradientBegin => H; public override Color ButtonSelectedGradientMiddle => H; public override Color ButtonSelectedGradientEnd => H;
+    public override Color ButtonSelectedHighlight => H; public override Color ButtonSelectedBorder => H;
+    public override Color ButtonPressedGradientBegin => A; public override Color ButtonPressedGradientMiddle => A; public override Color ButtonPressedGradientEnd => A;
+    public override Color ButtonPressedBorder => A; public override Color ButtonPressedHighlight => A;
+    public override Color ButtonCheckedGradientBegin => A; public override Color ButtonCheckedGradientMiddle => A; public override Color ButtonCheckedGradientEnd => A; public override Color ButtonCheckedHighlight => A;
+    public override Color CheckBackground => A; public override Color CheckSelectedBackground => A; public override Color CheckPressedBackground => A;
+    public override Color SeparatorDark => H; public override Color SeparatorLight => H;
+}
+
+class DarkRenderer : ToolStripProfessionalRenderer {
+    public DarkRenderer() : base(new DarkColors()) { RoundedEdges = false; }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = e.Item.Enabled ? Theme.Fg : Color.Gray; base.OnRenderItemText(e); }
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = Theme.Fg; base.OnRenderArrow(e); }
+}
+
+// Funktionsleiste: erscheint, wenn die Maus oben in der Bildschirmmitte anstößt
+class DockBar : Form {
+    System.Windows.Forms.Timer poll = new() { Interval = 60 }, anim = new() { Interval = 15 };
+    bool shown; int away, targetTop; public bool Active = true;
+    protected override bool ShowWithoutActivation => true;
+    protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80; return cp; } }
+    public DockBar(Action<string> run) {
+        FormBorderStyle = FormBorderStyle.None; TopMost = true; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
+        AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Padding = new Padding(10, 6, 10, 12);
+        var fl = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
+        foreach (var (k, l) in new[] { ("region", "Bereich"), ("full", "Vollbild"), ("window", "Fenster"), ("scroll", "Scrolling"), ("record", "Video / GIF"), ("history", "Verlauf"), ("settings", "Einstellungen") }) {
+            var key = k; var b = new Button { Text = l, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(3) };
+            b.Click += (s, e) => { Slide(false, true); run(key); }; fl.Controls.Add(b);
+        }
+        Controls.Add(fl); Theme.Apply(this);
+        poll.Tick += (s, e) => {
+            if (!Active || App.Busy) { if (shown) Slide(false, true); return; }
+            if (Control.MouseButtons != MouseButtons.None) return;
+            var p = Control.MousePosition; var a = Screen.PrimaryScreen.Bounds;
+            bool zone = p.Y <= a.Top + 1 && Math.Abs(p.X - (a.Left + a.Width / 2)) <= 350;
+            var bb = Bounds; bb.Inflate(10, 10); bool inBar = shown && bb.Contains(p);
+            if (!shown) { if (zone) Slide(true); } else if (inBar || zone) away = 0; else if (++away > 10) Slide(false);
+        };
+        anim.Tick += (s, e) => {
+            int y = Top; if (y < targetTop) y = Math.Min(targetTop, y + 14); else if (y > targetTop) y = Math.Max(targetTop, y - 14);
+            Top = y; if (y == targetTop) { anim.Stop(); if (!shown) Hide(); }
+        };
+        poll.Start();
+    }
+    void Slide(bool show, bool instant = false) {
+        shown = show; away = 0; var a = Screen.PrimaryScreen.Bounds;
+        if (show) { Size = GetPreferredSize(Size.Empty); if (!Visible) { Location = new Point(a.Left + (a.Width - Width) / 2, a.Top - Height); Show(); } targetTop = a.Top; }
+        else { targetTop = a.Top - Height; if (instant) { anim.Stop(); Hide(); return; } }
+        anim.Start();
+    }
+    protected override void OnSizeChanged(EventArgs e) {
+        base.OnSizeChanged(e); if (Width < 40 || Height < 40) return;
+        using var gp = new GraphicsPath(); int r = 18; gp.AddLine(0, 0, Width, 0); gp.AddArc(Width - r, Height - r, r, r, 0, 90); gp.AddArc(0, Height - r, r, r, 90, 90); gp.CloseFigure(); Region = new Region(gp);
+    }
 }
 
 static class App {
+    public static bool Busy;
     public static Settings S = Settings.Load();
     public static Icon AppIcon { get { try { return Icon.ExtractAssociatedIcon(Environment.ProcessPath) ?? SystemIcons.Application; } catch { return SystemIcons.Application; } } }
     public static void Store(Bitmap b) {
@@ -28,6 +112,7 @@ class Settings {
     public string SaveDir { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "SnapLite");
     public bool AutoSave { get; set; } = true;
     public bool Autostart { get; set; }
+    public bool Bar { get; set; } = true;
     public Dictionary<string, string> Hotkeys { get; set; } = Defaults();
     public static Dictionary<string, string> Defaults() => new() { ["region"] = "Ctrl+Shift+1", ["full"] = "Ctrl+Shift+2", ["window"] = "Ctrl+Shift+3", ["scroll"] = "Ctrl+Shift+4", ["record"] = "Ctrl+Shift+5", ["quick"] = "PrintScreen" };
     static string P => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SnapLite", "settings.json");
@@ -73,20 +158,20 @@ class Hot : Form {
 class Tray : ApplicationContext {
     public static readonly (string, string)[] Acts = { ("region", "Bereich"), ("full", "Vollbild"), ("window", "Fenster"), ("scroll", "Scrolling-Capture"), ("record", "Video / GIF"), ("quick", "Schnell-Bereich") };
     NotifyIcon ni = new() { Icon = App.AppIcon, Visible = true, Text = "SnapLite" };
-    Hot hot = new();
+    Hot hot = new(); DockBar bar;
     public Tray() {
-        hot.Pressed += id => Run(Acts[id - 1].Item1); ApplyHotkeys();
+        hot.Pressed += id => Run(Acts[id - 1].Item1); ApplyHotkeys(); bar = new DockBar(Run) { Active = App.S.Bar };
         var m = new ContextMenuStrip();
         foreach (var (k, l) in Acts.Take(5)) { var key = k; m.Items.Add(l, null, (s, e) => Run(key)); }
         m.Items.Add("Bereich mit 5 s Verzögerung", null, (s, e) => Capture("region", 5));
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Verlauf…", null, (s, e) => new History().Show());
         m.Items.Add("Bild öffnen…", null, (s, e) => { using var d = new OpenFileDialog { Filter = "Bilder|*.png;*.jpg;*.bmp" }; if (d.ShowDialog() == DialogResult.OK) new Editor(new Bitmap(d.FileName)).Show(); });
-        m.Items.Add("Einstellungen…", null, (s, e) => { using var f = new SettingsForm(); if (f.ShowDialog() == DialogResult.OK) ApplyHotkeys(); });
-        m.Items.Add("Beenden", null, (s, e) => { ni.Visible = false; Application.Exit(); });
+        m.Items.Add("Einstellungen…", null, (s, e) => Run("settings"));
+        m.Items.Add("Beenden", null, (s, e) => { ni.Visible = false; bar.Dispose(); Application.Exit(); });
         ni.ContextMenuStrip = m; ni.DoubleClick += (s, e) => Run("region");
     }
-    void Run(string a) { switch (a) { case "full": Capture("full", 0); break; case "window": Capture("window", 0); break; case "scroll": Scroll(); break; case "record": Record(); break; default: Capture("region", 0); break; } }
+    void Run(string a) { switch (a) { case "full": Capture("full", 0); break; case "window": Capture("window", 0); break; case "scroll": Scroll(); break; case "record": Record(); break; case "history": new History().Show(); break; case "settings": { using var f = new SettingsForm(); if (f.ShowDialog() == DialogResult.OK) { ApplyHotkeys(); bar.Active = App.S.Bar; } } break; default: Capture("region", 0); break; } }
     void ApplyHotkeys() {
         hot.UnregAll(); var bad = new List<string>();
         for (int i = 0; i < Acts.Length; i++)
@@ -162,15 +247,17 @@ class Recorder : Form {
     bool busy, started; NAudio.Wave.WasapiLoopbackCapture acap; NAudio.Wave.WaveFileWriter aw; readonly object lk = new();
     public Recorder(Rectangle region) {
         r = region; Directory.CreateDirectory(dir); wav = Path.Combine(dir, "a.wav"); Text = "SnapLite Aufnahme"; Icon = App.AppIcon; TopMost = true; FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        Size = new Size(280, 170); StartPosition = FormStartPosition.Manual; Location = new Point(r.X, r.Y > 190 ? r.Y - 180 : r.Bottom + 10);
-        Controls.Add(bt); Controls.Add(cbAud); Controls.Add(cbCur); Controls.Add(lb);
+        AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Padding = new Padding(12); StartPosition = FormStartPosition.Manual;
+        var tl = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, MinimumSize = new Size(Font.Height * 18, 0) };
+        foreach (Control c in new Control[] { lb, cbCur, cbAud, bt }) { c.AutoSize = true; c.Dock = DockStyle.Fill; c.Margin = new Padding(4); tl.Controls.Add(c); }
+        Controls.Add(tl);
         tm.Tick += (s, e) => {
             using var b = Cap.GrabRect(r);
             if (cbCur.Checked) { using var g = Graphics.FromImage(b); var p = MousePosition; var cs = Cursors.Arrow.Size; Cursors.Arrow.Draw(g, new Rectangle(p.X - r.X, p.Y - r.Y, cs.Width, cs.Height)); }
             b.Save(Path.Combine(dir, $"{ts.Count:D5}.jpg"), ImageFormat.Jpeg);
             ts.Add(sw.ElapsedMilliseconds); lb.Text = $"● {sw.Elapsed:mm\\:ss}  ({ts.Count} Bilder)";
         };
-        bt.Click += (s, e) => { if (!started) Begin(); else Stop(); };
+        bt.Click += (s, e) => { if (!started) Begin(); else Stop(); }; Theme.Apply(this);
     }
     void Begin() {
         started = true; cbCur.Enabled = cbAud.Enabled = false; bt.Text = "■ Stopp && speichern";
@@ -189,6 +276,7 @@ class Recorder : Form {
         try { acap?.Dispose(); } catch { } acap = null;
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); SetWindowDisplayAffinity(Handle, 0x11); }
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Location = new Point(Math.Max(0, r.X), r.Y > Height + 20 ? r.Y - Height - 10 : r.Bottom + 10); }
     protected override void OnFormClosed(FormClosedEventArgs e) { tm.Stop(); StopAudio(); try { Directory.Delete(dir, true); } catch { } base.OnFormClosed(e); }
     async void Stop() {
         if (busy) return; busy = true; tm.Stop(); sw.Stop(); StopAudio();
@@ -236,7 +324,7 @@ class Overlay : Form {
     Bitmap shot; bool win; List<Rectangle> wins = new(); Point a, b; bool drag; Rectangle hover;
     public Rectangle Result;
     public Overlay(Bitmap s, bool windowMode) {
-        shot = s; win = windowMode; DoubleBuffered = true; FormBorderStyle = FormBorderStyle.None;
+        shot = s; win = windowMode; App.Busy = true; DoubleBuffered = true; FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual; Bounds = SystemInformation.VirtualScreen; TopMost = true; ShowInTaskbar = false; Cursor = Cursors.Cross;
         var off = SystemInformation.VirtualScreen.Location;
         if (win) EnumWindows((h, l) => {
@@ -246,6 +334,7 @@ class Overlay : Form {
             var rc = Rectangle.FromLTRB(r.L - off.X, r.T - off.Y, r.R - off.X, r.B - off.Y);
             if (rc.Width > 10 && rc.Height > 10) wins.Add(rc); return true; }, IntPtr.Zero);
     }
+    protected override void OnFormClosed(FormClosedEventArgs e) { App.Busy = false; base.OnFormClosed(e); }
     Rectangle Sel => Rectangle.FromLTRB(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; g.DrawImage(shot, 0, 0, shot.Width, shot.Height);
@@ -418,8 +507,8 @@ class Editor : Form {
     Canvas cv;
     public Editor(Bitmap bmp) {
         Text = "SnapLite Editor"; Icon = App.AppIcon; Size = new Size(1150, 750); KeyPreview = true; cv = new Canvas(bmp);
-        var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.FromArgb(45, 45, 45) }; host.Controls.Add(cv);
-        var ts = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden }; var tools = new List<ToolStripButton>();
+        var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.FromArgb(24, 24, 27) }; host.Controls.Add(cv);
+        var ts = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(8, 6, 8, 6) }; var tools = new List<ToolStripButton>();
         foreach (var (k, label) in new[] { ("Select", "Auswahl"), ("Pen", "Stift"), ("Highlight", "Marker"), ("Line", "Linie"), ("Arrow", "Pfeil"), ("Rect", "Rechteck"), ("Ellipse", "Ellipse"), ("Text", "Text"), ("Step", "Nummer"), ("Blur", "Verpixeln"), ("Crop", "Zuschneiden") }) {
             var b = new ToolStripButton(label); tools.Add(b); b.Click += (s, e) => { cv.Tool = k; tools.ForEach(x => x.Checked = x == b); }; ts.Items.Add(b);
             if (k == "Arrow") b.Checked = true;
@@ -431,13 +520,13 @@ class Editor : Form {
         ts.Items.Add(more);
         ts.Items.Add(new ToolStripSeparator());
         var col = new ToolStripButton("Farbe") { ForeColor = Color.Red }; col.Click += (s, e) => { using var d = new ColorDialog { Color = cv.Col }; if (d.ShowDialog() == DialogResult.OK) { cv.Col = d.Color; col.ForeColor = d.Color; cv.Restyle(); } };
-        var w = new ToolStripComboBox { Width = 45 }; w.Items.AddRange(new object[] { "2", "3", "5", "8", "12" }); w.Text = "3"; w.TextChanged += (s, e) => { if (float.TryParse(w.Text, out var v)) { cv.W = v; cv.Restyle(); } };
+        var w = new ToolStripComboBox { Width = 50 }; w.ComboBox.FlatStyle = FlatStyle.Flat; w.ComboBox.BackColor = Theme.Panel; w.ComboBox.ForeColor = Theme.Fg; w.Items.AddRange(new object[] { "2", "3", "5", "8", "12" }); w.Text = "3"; w.TextChanged += (s, e) => { if (float.TryParse(w.Text, out var v)) { cv.W = v; cv.Restyle(); } };
         ts.Items.AddRange(new ToolStripItem[] { col, w, new ToolStripSeparator() });
         var fx = new ToolStripDropDownButton("Effekte"); fx.DropDownItems.Add("Schatten", null, (s, e) => cv.Shadow()); fx.DropDownItems.Add("Rahmen (Farbe/Stärke)", null, (s, e) => cv.Border()); fx.DropDownItems.Add("Zeitstempel", null, (s, e) => cv.Stamp());
         ts.Items.Add(fx); ts.Items.Add("Text erkennen (OCR)", null, (s, e) => Ocr()); ts.Items.Add(new ToolStripSeparator());
         ts.Items.Add("Rückgängig", null, (s, e) => cv.Undo()); ts.Items.Add("Löschen", null, (s, e) => cv.DeleteSel()); ts.Items.Add("Kopieren", null, (s, e) => Copy());
         ts.Items.Add("Speichern", null, (s, e) => Save()); ts.Items.Add("Drucken", null, (s, e) => Print());
-        Controls.Add(host); Controls.Add(ts);
+        Controls.Add(host); Controls.Add(ts); Theme.Apply(this);
         KeyDown += (s, e) => {
             if (e.Control && e.KeyCode == Keys.Z) cv.Undo(); else if (e.Control && e.KeyCode == Keys.C) Copy();
             else if (e.Control && e.KeyCode == Keys.S) Save(); else if (e.Control && e.KeyCode == Keys.P) Print(); else if (e.KeyCode == Keys.Delete) cv.DeleteSel();
@@ -484,13 +573,13 @@ class History : Form {
     int ver; static readonly string[] Ext = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".mp4" };
     public History() {
         Text = "SnapLite Verlauf"; Icon = App.AppIcon; Size = new Size(960, 680); lv.LargeImageList = il;
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38 };
-        var open = new Button { Text = "Ordner öffnen", Width = 120 }; var del = new Button { Text = "Löschen", Width = 100 };
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(6) };
+        var open = new Button { Text = "Ordner öffnen", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink }; var del = new Button { Text = "Löschen", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         open.Click += (s, e) => { Directory.CreateDirectory(App.S.SaveDir); System.Diagnostics.Process.Start("explorer.exe", App.S.SaveDir); };
         del.Click += (s, e) => Del(); bar.Controls.AddRange(new Control[] { open, del });
         Controls.Add(lv); Controls.Add(bar); Controls.Add(q);
         q.TextChanged += (s, e) => Load(); lv.DoubleClick += (s, e) => OpenSel(); lv.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) Del(); };
-        Load();
+        Theme.Apply(this); Load();
     }
     async void Load() {
         int my = ++ver; string term = q.Text.Trim().ToLower(), dir = App.S.SaveDir;
@@ -550,16 +639,17 @@ class SettingsForm : Form {
         Add(dir, 1, row); Add(br, 2, row); row++;
         var auto = new CheckBox { Text = "Aufnahmen automatisch im Ordner speichern", AutoSize = true, Checked = st.AutoSave }; Add(auto, 0, row++, 3);
         var boot = new CheckBox { Text = "Mit Windows starten", AutoSize = true, Checked = st.Autostart }; Add(boot, 0, row++, 3);
+        var cbBar = new CheckBox { Text = "Funktionsleiste am oberen Bildschirmrand", AutoSize = true, Checked = st.Bar }; Add(cbBar, 0, row++, 3);
         var def = new Button { Text = "Standard-Hotkeys", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         def.Click += (s, e) => { foreach (var kv in Settings.Defaults()) boxes[kv.Key].Text = kv.Value; };
         var ok = new Button { Text = "Speichern", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         var cancel = new Button { Text = "Abbrechen", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, DialogResult = DialogResult.Cancel };
         ok.Click += (s, e) => {
             foreach (var kv in boxes) st.Hotkeys[kv.Key] = kv.Value.Text;
-            st.SaveDir = dir.Text; st.AutoSave = auto.Checked; st.Autostart = boot.Checked; st.Save(); App.ApplyAutostart(); DialogResult = DialogResult.OK;
+            st.SaveDir = dir.Text; st.AutoSave = auto.Checked; st.Autostart = boot.Checked; st.Bar = cbBar.Checked; st.Save(); App.ApplyAutostart(); DialogResult = DialogResult.OK;
         };
         var bar = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Anchor = AnchorStyles.Right };
         bar.Controls.AddRange(new Control[] { def, ok, cancel }); Add(bar, 0, row, 3);
-        Controls.Add(t); AcceptButton = ok; CancelButton = cancel;
+        Controls.Add(t); AcceptButton = ok; CancelButton = cancel; Theme.Apply(this);
     }
 }
