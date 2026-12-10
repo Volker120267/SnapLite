@@ -506,9 +506,9 @@ class Canvas : Control {
 class Editor : Form {
     Canvas cv;
     public Editor(Bitmap bmp) {
-        Text = "SnapLite Editor"; Icon = App.AppIcon; Size = new Size(1150, 750); KeyPreview = true; cv = new Canvas(bmp);
+        Text = "SnapLite Editor"; Icon = App.AppIcon; Size = new Size(1150, 750); WindowState = FormWindowState.Maximized; KeyPreview = true; cv = new Canvas(bmp);
         var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.FromArgb(24, 24, 27) }; host.Controls.Add(cv);
-        var ts = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(8, 6, 8, 6) }; var tools = new List<ToolStripButton>();
+        var ts = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(8, 6, 8, 6), Font = new Font("Segoe UI", 12f) }; var tools = new List<ToolStripButton>();
         foreach (var (k, label) in new[] { ("Select", "Auswahl"), ("Pen", "Stift"), ("Highlight", "Marker"), ("Line", "Linie"), ("Arrow", "Pfeil"), ("Rect", "Rechteck"), ("Ellipse", "Ellipse"), ("Text", "Text"), ("Step", "Nummer"), ("Blur", "Verpixeln"), ("Crop", "Zuschneiden") }) {
             var b = new ToolStripButton(label); tools.Add(b); b.Click += (s, e) => { cv.Tool = k; tools.ForEach(x => x.Checked = x == b); }; ts.Items.Add(b);
             if (k == "Arrow") b.Checked = true;
@@ -520,13 +520,16 @@ class Editor : Form {
         ts.Items.Add(more);
         ts.Items.Add(new ToolStripSeparator());
         var col = new ToolStripButton("Farbe") { ForeColor = Color.Red }; col.Click += (s, e) => { using var d = new ColorDialog { Color = cv.Col }; if (d.ShowDialog() == DialogResult.OK) { cv.Col = d.Color; col.ForeColor = d.Color; cv.Restyle(); } };
-        var w = new ToolStripComboBox { Width = 50 }; w.ComboBox.FlatStyle = FlatStyle.Flat; w.ComboBox.BackColor = Theme.Panel; w.ComboBox.ForeColor = Theme.Fg; w.Items.AddRange(new object[] { "2", "3", "5", "8", "12" }); w.Text = "3"; w.TextChanged += (s, e) => { if (float.TryParse(w.Text, out var v)) { cv.W = v; cv.Restyle(); } };
+        var w = new ToolStripComboBox { Width = 70 }; w.ComboBox.FlatStyle = FlatStyle.Flat; w.ComboBox.BackColor = Theme.Panel; w.ComboBox.ForeColor = Theme.Fg; w.Items.AddRange(new object[] { "2", "3", "5", "8", "12" }); w.Text = "3"; w.TextChanged += (s, e) => { if (float.TryParse(w.Text, out var v)) { cv.W = v; cv.Restyle(); } };
         ts.Items.AddRange(new ToolStripItem[] { col, w, new ToolStripSeparator() });
         var fx = new ToolStripDropDownButton("Effekte"); fx.DropDownItems.Add("Schatten", null, (s, e) => cv.Shadow()); fx.DropDownItems.Add("Rahmen (Farbe/Stärke)", null, (s, e) => cv.Border()); fx.DropDownItems.Add("Zeitstempel", null, (s, e) => cv.Stamp());
         ts.Items.Add(fx); ts.Items.Add("Text erkennen (OCR)", null, (s, e) => Ocr()); ts.Items.Add(new ToolStripSeparator());
         ts.Items.Add("Rückgängig", null, (s, e) => cv.Undo()); ts.Items.Add("Löschen", null, (s, e) => cv.DeleteSel()); ts.Items.Add("Kopieren", null, (s, e) => Copy());
         ts.Items.Add("Speichern", null, (s, e) => Save()); ts.Items.Add("Drucken", null, (s, e) => Print());
         Controls.Add(host); Controls.Add(ts); Theme.Apply(this);
+        foreach (ToolStripItem it in ts.Items) it.Padding = new Padding(6);
+        void Center() { if (!host.HorizontalScroll.Visible) cv.Left = Math.Max(0, (host.ClientSize.Width - cv.Width) / 2); if (!host.VerticalScroll.Visible) cv.Top = Math.Max(0, (host.ClientSize.Height - cv.Height) / 2); }
+        host.Resize += (s, e) => Center(); cv.SizeChanged += (s, e) => Center(); Shown += (s, e) => Center();
         KeyDown += (s, e) => {
             if (e.Control && e.KeyCode == Keys.Z) cv.Undo(); else if (e.Control && e.KeyCode == Keys.C) Copy();
             else if (e.Control && e.KeyCode == Keys.S) Save(); else if (e.Control && e.KeyCode == Keys.P) Print(); else if (e.KeyCode == Keys.Delete) cv.DeleteSel();
