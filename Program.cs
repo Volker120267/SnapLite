@@ -455,7 +455,11 @@ class Canvas : Control {
         }
         SetImg(n);
     }
-    public void Stamp() { Push(); Shapes.Add(new Shape { Kind = "Text", A = new Point(8, Math.Max(0, Img.Height - 6 - (int)((8 + W * 2) * 1.9))), C = Col, W = W, Text = DateTime.Now.ToString("dd.MM.yyyy HH:mm") }); Invalidate(); }
+    public void Stamp() {
+        Push(); var txt = DateTime.Now.ToString("dd.MM.yyyy HH:mm"); SizeF sz;
+        using (var f = new Font("Segoe UI", 8 + W * 2, FontStyle.Bold)) using (var g = Graphics.FromImage(Img)) sz = g.MeasureString(txt, f);
+        Shapes.Add(new Shape { Kind = "Text", A = new Point(Math.Max(0, Math.Min(8, Img.Width - (int)sz.Width - 2)), Math.Max(0, Img.Height - (int)sz.Height - 8)), C = Col, W = W, Text = txt }); Invalidate();
+    }
 
     static bool Near(Point p, Point q) => Math.Abs(p.X - q.X) <= 6 && Math.Abs(p.Y - q.Y) <= 6;
     protected override void OnMouseDown(MouseEventArgs e) {
